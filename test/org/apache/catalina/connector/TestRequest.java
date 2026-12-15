@@ -987,4 +987,86 @@ public class TestRequest extends TomcatBaseTest {
             req.getReader();
         }
     }
+
+
+    /*
+     * CVE-2023-24998. The number of multipart parts (including uploaded files
+     * which are not counted as parameters) must be limited by
+     * maxParameterCount.
+     */
+    @Test
+    public void testMultipartFileCountUnderLimit() throws Exception {
+        doTestMultipartFileCount(5, 5, "parts [5]");
+    }
+
+
+    @Test
+    public void testMultipartFileCountOverLimit() throws Exception {
+        doTestMultipartFileCount(5, 50, "rejected [FileCountLimitExceededException]");
+    }
+
+
+    @Test
+    public void testMultipartFileCountNoLimit() throws Exception {
+        doTestMultipartFileCount(-1, 50, "parts [50]");
+    }
+
+
+    private void doTestMultipartFileCount(int maxParameterCount, int fileCount,
+            String expected) throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+        tomcat.getConnector().setMaxParameterCount(maxParameterCount);
+
+        Context ctx = tomcat.addContext("", System.getProperty("java.io.tmpdir"));
+        ctx.setAllowCasualMultipartParsing(true);
+
+        Tomcat.addServlet(ctx, "parts", new PartCountServlet());
+        ctx.addServletMappingDecoded("/", "parts");
+
+        tomcat.start();
+
+        String boundary = "----boundary" + System.currentTimeMillis();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < fileCount; i++) {
+            sb.append("--").append(boundary).append("\r\n");
+            sb.append("Content-Disposition: form-data; name=\"file").append(i);
+            sb.append("\"; filename=\"file").append(i).append(".txt\"\r\n");
+            sb.append("Content-Type: text/plain\r\n");
+            sb.append("\r\n");
+            sb.append("content").append(i).append("\r\n");
+        }
+        sb.append("--").append(boundary).append("--\r\n");
+        byte[] body = sb.toString().getBytes(StandardCharsets.ISO_8859_1);
+
+        ByteChunk bc = new ByteChunk();
+        Map<String,List<String>> reqHeaders = new HashMap<>();
+        reqHeaders.put("Content-Type",
+                Arrays.asList(new String[] {"multipart/form-data; boundary=" + boundary}));
+
+        int rc = postUrl(body, "http://localhost:" + getPort() + "/", bc, reqHeaders, null);
+
+        Assert.assertEquals(HttpServletResponse.SC_OK, rc);
+        Assert.assertEquals(expected, bc.toString());
+    }
+
+
+    private static class PartCountServlet extends HttpServlet {
+
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        protected void doPost(HttpServletRequest req, HttpServletResponse resp)
+                throws ServletException, IOException {
+            resp.setContentType("text/plain");
+            resp.setCharacterEncoding("UTF-8");
+            String result;
+            try {
+                result = "parts [" + req.getParts().size() + "]";
+            } catch (IOException | IllegalStateException e) {
+                Throwable cause = e.getCause() == null ? e : e.getCause();
+                result = "rejected [" + cause.getClass().getSimpleName() + "]";
+            }
+            resp.getWriter().print(result);
+        }
+    }
 }
